@@ -113,8 +113,8 @@ def refine_scale(symbols, table: SymbolTable | None = None, min_conf: float | No
     """Better line scale once classes are known, or None if too few clues.
 
     Uses confident symbols whose class has a single height type: capitals and
-    digits give the capital height directly; x-height letters give it through
-    the usual x-height ratio. With sure_conf set, a hesitant reading (below
+    digits give the capital height directly; x-height letters, and letters with
+    a descender (g, p, y), give it through their usual ratio. With sure_conf set, a hesitant reading (below
     sure_conf) only counts when no surer symbol of its kind is on the line: a
     small letter half taken for a capital must not shrink the capital height.
     """
@@ -128,7 +128,9 @@ def refine_scale(symbols, table: SymbolTable | None = None, min_conf: float | No
         if heights == {"cap"}:
             caps.append((s.box.h, s.conf))
         elif heights == {"x"}:
-            xs.append((s.box.h, s.conf))
+            xs.append((s.box.h / HEIGHT_RATIO["x"], s.conf))
+        elif heights == {"desc"}:
+            xs.append((s.box.h / HEIGHT_RATIO["desc"], s.conf))
 
     def heights_of(votes):
         sure = [h for h, c in votes if sure_conf is not None and c >= sure_conf]
@@ -139,7 +141,7 @@ def refine_scale(symbols, table: SymbolTable | None = None, min_conf: float | No
     # capitals is used, and the x-height estimate wins when every capital on
     # the line is script-sized (x^2 + y^2 = r^2 has only small digits).
     from_caps = float(np.percentile(caps, 75)) if caps else None
-    from_x = float(np.median(xs)) / HEIGHT_RATIO["x"] if xs else None
+    from_x = float(np.median(xs)) if xs else None
     if from_caps and from_x:
         return from_caps if from_caps >= 0.85 * from_x else from_x
     return from_caps or from_x

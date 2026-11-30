@@ -94,3 +94,25 @@ def test_tall_root_over_a_fraction():
     out = run([sym("sqrt", 10, 110, 50, 60), sym("lower_a", 30, 76, 11, 13), bar(26, 80, 20),
                sym("lower_b", 30, 104, 11, 20)])
     assert out.latex == "\\sqrt{\\frac{a}{b}}"
+
+
+def test_letter_after_a_fraction_stays_on_the_line():
+    """Nothing but the fraction bar tells where the baseline is; it used to be guessed from
+    the bottoms, and the x came out as a superscript."""
+    out = run([sym("digit_2", 20, 88, 9, 20), bar(10, 92, 30), sym("digit_3", 20, 118, 9, 20),
+               sym("xX", 46, 100, 12, 13)])
+    assert out.latex == "\\frac{2}{3}x"
+
+
+def test_exponent_in_a_numerator():
+    """In x^2 the only symbol that tells a size is the small 2: the numerator keeps the line's capital height."""
+    out = run([sym("xX", 20, 88, 12, 13), sym("digit_2", 33, 77, 9, 14), bar(14, 92, 34),
+               sym("digit_4", 26, 118, 10, 20)])
+    assert out.latex == "\\frac{x^{2}}{4}"
+
+
+def test_scripts_as_the_only_size_clue():
+    """x_1 + x_2: the digits suggest capitals of 14 px; the line is explained far better with 20."""
+    symbols = [sym("xX", 10, 100, 12, 13), sym("digit_1", 23, 104, 6, 14), sym("plus", 34, 98, 12, 11),
+               sym("xX", 52, 100, 12, 13), sym("digit_2", 65, 104, 8, 14)]
+    assert layout_line(symbols, mode="math", scale=14).latex == "x_{1}+x_{2}"

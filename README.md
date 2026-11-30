@@ -24,7 +24,7 @@ Design choices: the slide deck.
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate     # Python 3.10-3.13
 pip install -r requirements.txt
-python -m pytest -q                                      # 69 tests, no board needed
+python -m pytest -q                                      # 78 tests, no board needed
 
 python -m model.make_synthetic                           # synthetic crops (about 1 min)
 python -m model.train                                    # CNN (TensorFlow); or --backend sklearn
@@ -32,8 +32,9 @@ python -m tools.make_test_lines --render                 # fake photos of the te
 python -m tools.eval_pipeline --images test_set/synthetic --split all
 ```
 
-With the board (flash `firmware/capture/capture.ino` first; it must contain the line
-`#define CAMERA_MODEL  OV7675`, without which the library sets the sensor up as an OV7670):
+With the board (flash `firmware/capture/capture.ino` first, with version 0.0.2 of the library
+Arduino_OV767X, the one the Arduino Library Manager installs; every board must run the same
+sketch with the same library version, so that all deliver the same kind of frame):
 
 ```bash
 python -m pipeline.capture --ping                        # "board answers: 320x240"
@@ -143,6 +144,24 @@ the camera), two simulated sets of 80 from 63 to 66 each and a third from 55 to 
 line lost. These changes were chosen by looking at the development lines, so that figure is
 optimistic; the measurement that counts is the one on the 60 test lines.
 
+Third change of 29 Nov 2026, for fractions and scripts: a fraction bar now ties its numerator
+and denominator into the line whichever rows they fell into (a letter beside the fraction, or
+a minus between two fractions, used to cost one of the two); a long bar that comes out a pixel
+or two thicker is still a bar; the bar of a fraction and possible scripts tell where the
+baseline is, so a letter after a fraction is no longer taken for a superscript; a numerator
+or denominator keeps the capital height of the line unless its own size explains it better
+(an exponent inside a fraction); letters with a descender tell the scale; a line whose only
+size clues are scripts (x_1 + x_2) is read with larger capitals; and a letter whose strokes
+came apart is joined when one piece lies inside the other's box, also in a numerator. Tried
+without TensorFlow and without reading the 60 test lines: the 20 development photographs
+stayed at 19; three simulated sets of 80 went from 66, 66 and 59 to 74, 75 and 65, their
+fraction lines from 10, 9 and 10 of 12 to 12, 12 and 11; of 59 fraction lines written for
+practice (36 used while making the change, 23 kept aside), each on three simulated
+photographs, 131 of 177 were right before and 176 after. No line was lost in any set.
+
+The sketch no longer passes the camera model to the library: version 0.0.2 does not accept
+it, and the sketch of 24 Nov did not compile with that version.
+
 ## Corrections to the guides
 
 - **Tasks guide, Task 1, table "Predicted size of printed material".** The depth of the
@@ -157,4 +176,6 @@ optimistic; the measurement that counts is the one on the 60 test lines.
   until 29 Nov 2026, so the command failed with "No module named tools.review_results".
 - **Set-up guide, quick start.** Fake photos now have the camera's stretch: opened in an
   image viewer they look tall and thin, and capitals are 24 pixels tall after the correction.
-- **Both guides, `python -m pytest -q`.** The run now ends with "69 passed", not "48 passed".
+- **Both guides, `python -m pytest -q`.** The run now ends with "78 passed", not "48 passed".
+- **Tasks guide, Task 1, step "Check that the sketch names the right camera".** The line
+  `#define CAMERA_MODEL  OV7675` no longer exists in the sketch; skip the step.

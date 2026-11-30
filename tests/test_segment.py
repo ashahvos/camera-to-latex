@@ -79,3 +79,44 @@ def test_ticks_of_double_quote_join():
     labels, blobs, _ = find_blobs(b)
     groups = merge_parts(blobs, 20.0)
     assert len(groups) == 4
+
+
+def boxes(shape, *rects):
+    """Binary picture with a filled rectangle (x, y, w, h) for each piece of ink."""
+    b = canvas(*shape)
+    for x, y, w, h in rects:
+        b[y:y + h, x:x + w] = 1
+    return b
+
+
+def test_fraction_beside_a_letter_keeps_numerator_and_denominator():
+    """z = x/y: the numerator comes within reach of the z and joins its row; the bar must
+    still tie the denominator to it (it used to be left behind as a row of its own)."""
+    b = boxes((120, 320), (116, 47, 19, 21),                       # z
+              (149, 51, 28, 4), (149, 58, 28, 4),                  # =
+              (192, 19, 22, 21), (191, 55, 25, 4), (193, 77, 20, 29))   # x, bar, y
+    labels, blobs, _ = find_blobs(b)
+    assert len(select_line(blobs, 25.0, b.shape)) == 6
+    syms, _, _ = segment(b)
+    assert sorted(s.kind for s in syms).count("fracbar") == 1 and len(syms) == 5
+
+
+def test_minus_between_two_fractions_does_not_part_them():
+    b = boxes((120, 320), (115, 19, 18, 30), (114, 64, 22, 4), (116, 76, 19, 31),      # 3 / 7
+              (148, 63, 27, 5),                                                      # minus
+              (192, 18, 14, 30), (188, 63, 22, 4), (190, 76, 19, 30))                # 1 / 7
+    labels, blobs, _ = find_blobs(b)
+    assert len(select_line(blobs, 30.5, b.shape)) == 7
+    syms, _, _ = segment(b)
+    assert [s.kind for s in syms].count("fracbar") == 2 and len(syms) == 7
+
+
+def test_long_bar_a_little_thicker_than_the_scale_allows_is_still_a_bar():
+    """A 53 px bar on a tilted page is 6 px tall; with the scale guessed at 22 px that was
+    too thick for a bar, and numerator and bar were dropped."""
+    b = boxes((120, 320), (144, 15, 35, 22), (182, 22, 9, 22), (142, 51, 53, 6),
+              (142, 73, 35, 22), (178, 80, 14, 22))
+    labels, blobs, _ = find_blobs(b)
+    assert len(select_line(blobs, 22.0, b.shape)) == 5
+    syms, _, _ = segment(b)
+    assert [s.kind for s in syms].count("fracbar") == 1

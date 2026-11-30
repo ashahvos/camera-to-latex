@@ -112,58 +112,83 @@ def _cap_hint(symbols, fallback: float) -> float:
     return float(c) if c else float(fallback)
 
 
-def _metrics(els, cap: float, table: SymbolTable) -> Metrics:
-    """Fit the baseline (and refine cap height and x-height ratio).
+def _votes(els, cap: float, rx: float, table: SymbolTable, scripts: bool, first):
+    """Where the baseline would be according to everything that can tell: (y, x, element, kind).
 
-    Symbols whose class has one height type each 'vote' for where the
-    baseline would be if they sat on it. Every vote is tried: the winner is
-    the baseline under which the whole group is explained most cheaply, each
-    symbol read as normal, superscript or subscript (scripts cost extra, the
-    leftmost symbol cannot be one). So a subscript run such as the 'max' of
-    lambda_max cannot outvote its base. A line is then fitted through the
-    agreeing votes to follow a slightly tilted page.
+    A symbol whose class has one height type says where the baseline is if it sits on it
+    (kind = its height type) and, if scripts are allowed and it is not the leftmost element,
+    where it is if the symbol is a superscript or a subscript (kind "sup" or "sub"): in x^2
+    the 2 is the only symbol that can tell, and it is not on the baseline. The bar of a
+    fraction lies on the math axis (kind "frac").
     """
-    voters = []
+    out = []
     for e in els:
+        if e.kind == "frac" and e.sym is not None:
+            out.append((e.sym.box.cy + type_template("op", rx)[0] * cap, e.sym.box.cx, e, "frac"))
+            continue
         if e.kind != "sym" or e.cls is None:
             continue
         hs = table.class_heights(e.cls)
-        if len(hs) == 1:
-            t = next(iter(hs))
-            if t not in ("dot", "raised"):
-                voters.append((e, t))
+        if len(hs) != 1:
+            continue
+        t = next(iter(hs))
+        if t in ("dot", "raised"):
+            continue
+        c0 = type_template(t, rx)[0]
+        out.append((e.box.cy + c0 * cap, e.box.cx, e, t))
+        if scripts and e is not first and t not in _NO_SCRIPTS:
+            out.append((e.box.cy + (config.SUP_SHIFT + config.SCRIPT_SIZE * c0) * cap, e.box.cx, e, "sup"))
+            out.append((e.box.cy + (-config.SUB_SHIFT + config.SCRIPT_SIZE * c0) * cap, e.box.cx, e, "sub"))
+    return out
+
+
+def _fit(els, cap: float, table: SymbolTable, scripts: bool = True):
+    """Fit the baseline (and refine cap height and x-height ratio): (Metrics, cost).
+
+    Every vote for the baseline (see _votes) is tried: the winner is the
+    baseline under which the whole group is explained most cheaply, each
+    symbol read as normal, superscript or subscript (scripts cost extra, the
+    leftmost symbol cannot be one). So a subscript run such as the 'max' of
+    lambda_max cannot outvote its base. A line is then fitted through the
+    agreeing votes of symbols on the baseline to follow a slightly tilted
+    page. The cost is that of the winning explanation (lower = better fit).
+    """
     rx = 0.66
-    if not voters:
-        ys = [e.box.y1 for e in els] or [0]
-        return Metrics(cap, rx, float(np.median(ys)))
     syms = [e for e in els if e.kind == "sym" and e.cls is not None]
-    first = min(els, key=lambda e: e.box.x0)
-    a, b = 0.0, 0.0
+    first = min(els, key=lambda e: e.box.x0) if els else None
+    if not _votes(els, cap, rx, table, scripts, first):
+        ys = [e.box.y1 for e in els] or [0]
+        return Metrics(cap, rx, float(np.median(ys))), 0.0
+    a, b, best_cost = 0.0, 0.0, 0.0
     for _ in range(2):
-        cx = np.array([e.box.cx for e, _ in voters])
-        votes = np.array([e.box.cy + type_template(t, rx)[0] * cap for e, t in voters])
+        votes = _votes(els, cap, rx, table, scripts, first)
         tol = 0.15 * cap
         best, best_cost = None, float("inf")
-        for v in np.unique(np.round(votes, 1)):
+        for v in np.unique(np.round([y for y, _, _, _ in votes], 1)):
             m = Metrics(cap, rx, float(v))
             total = sum(min(_best_reading(e, m, table, allow_scripts=e is not first)[0], 6.0) for e in syms)
             if total < best_cost - 1e-9:
                 best, best_cost = float(v), total
-        inl = np.abs(votes - best) <= tol
-        a, b = float(np.median(votes[inl])), 0.0
-        if inl.sum() >= 3 and np.ptp(cx[inl]) >= 2 * cap:
-            b, a = np.polyfit(cx[inl], votes[inl], 1)
+        level = [(y, x, e, t) for y, x, e, t in votes if t not in ("sup", "sub") and abs(y - best) <= tol]
+        a, b = (float(np.median([y for y, _, _, _ in level])) if level else best), 0.0
+        cx = np.array([x for _, x, _, _ in level])
+        if len(level) >= 3 and np.ptp(cx) >= 2 * cap:
+            b, a = np.polyfit(cx, [y for y, _, _, _ in level], 1)
             if abs(b) > 0.1:
-                a, b = float(np.median(votes[inl])), 0.0
-        xs = [e.box.h for (e, t), ok in zip(voters, inl) if ok and t == "x"]
-        caps = [e.box.h for (e, t), ok in zip(voters, inl) if ok and t == "cap"]
+                a, b = float(np.median([y for y, _, _, _ in level])), 0.0
+        xs = [e.box.h for _, _, e, t in level if t == "x"]
+        caps = [e.box.h for _, _, e, t in level if t == "cap"]
         if caps:
             c2 = float(np.median(caps))
             if 0.75 * cap <= c2 <= 1.35 * cap:
                 cap = c2
         if xs:
             rx = float(np.clip(np.median(xs) / cap, 0.55, 0.8))
-    return Metrics(cap, rx, float(a), float(b))
+    return Metrics(cap, rx, float(a), float(b)), float(best_cost)
+
+
+def _metrics(els, cap: float, table: SymbolTable, scripts: bool = True) -> Metrics:
+    return _fit(els, cap, table, scripts)[0]
 
 
 # --------------------------------------------------------- hypotheses ---
@@ -219,6 +244,25 @@ def _fraction_parts(els, bar: Symbol, cap: float):
     return above, below
 
 
+def _part_cap(symbols, cap: float, table: SymbolTable, features: int) -> float:
+    """Capital height for a numerator or a denominator.
+
+    In a displayed fraction the parts are printed at the size of the line, so the line's
+    capital height is kept, unless the part's own symbols say they are clearly smaller (a
+    fraction within a fraction) and are explained better at that size. Their say alone can
+    mislead: in x^2 the only symbol that tells a size is the small 2.
+    """
+    own = refine_scale(symbols) if symbols else None
+    if not own:
+        return float(cap)
+    if own >= 0.95 * cap:
+        return float(own)
+    els = [El("sym", s.box, sym=s) for s in symbols if s.cls is not None]
+    at_line = _fit(els, cap, table, scripts=features >= 2)[1]
+    at_own = _fit(els, own, table, scripts=features >= 2)[1]
+    return float(own) if at_own < at_line else float(cap)
+
+
 def _as_minus(bar: Symbol) -> Symbol:
     bar.kind = "symbol"
     bar.cls, bar.conf, bar.margin = "bar", 1.0, 1.0
@@ -252,7 +296,7 @@ def _build(symbols, bars, cap: float, table: SymbolTable, features: int) -> Grou
         def sub(part):
             syms = [e.sym for e in part if e.kind == "sym"]
             sub_bars = [e.sym for e in part if e.kind == "bar"]
-            return _build(syms, sub_bars, _cap_hint(syms, cap), table, features)
+            return _build(syms, sub_bars, _part_cap(syms, cap, table, features), table, features)
 
         box = Box.union_all([bar.box] + [e.box for e in parts])
         els.append(El("frac", box, sym=bar, num=sub(above), den=sub(below)))
@@ -310,7 +354,7 @@ def _attach_limits(els, m: Metrics, table: SymbolTable, features: int):
 
 
 def _finish(els, cap: float, table: SymbolTable, features: int) -> Group:
-    m = _metrics(els, cap, table)
+    m = _metrics(els, cap, table, scripts=features >= 2)
     els = _attach_limits(els, m, table, features)
     return _finish_with(els, m, table, features)
 
@@ -673,6 +717,13 @@ def layout_line(symbols, mode: str = "auto", scale: float | None = None,
     cap = float(scale) if scale else _cap_hint(syms, float(np.median([s.box.h for s in syms or bars])))
     if mode == "text":
         features = 1            # text lines: no scripts or fractions
+    if features >= 2 and not bars:
+        # The only symbols that tell a size may all be scripts (the digits of x_1 + x_2): the line
+        # is then explained far better with capitals one script size larger than they suggest.
+        els = [El("sym", s.box, sym=s) for s in syms]
+        larger = cap / config.SCRIPT_SIZE
+        if _fit(els, larger, table)[1] + 1.0 < _fit(els, cap, table)[1]:
+            cap = larger
     group = _build(syms, bars, cap, table, features)
     if mode == "auto":
         mode = decide_mode(group, table)

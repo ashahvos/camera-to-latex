@@ -146,3 +146,41 @@ def test_hesitant_readings_vote_on_the_scale_only_when_nothing_surer_is_there():
     assert refine_scale([two, pi, small_t], sure_conf=0.8) == pytest.approx(27.0)
     only = sym("upper_T", 54, 100, 16, 19, conf=0.6)
     assert refine_scale([only], sure_conf=0.8) == pytest.approx(19.0)          # nothing surer: it still counts
+
+
+# ---------------------------------------------------------- broken letters ---
+class Always:
+    """Calls every crop the same thing."""
+
+    def __init__(self, name, sure=1.0):
+        self.classes = load_symbols().classes
+        self.name, self.sure = name, sure
+
+    def predict(self, crops):
+        out = np.zeros((len(crops), len(self.classes)), np.float32)
+        out[:, self.classes.index(self.name)] = self.sure
+        return out
+
+
+def test_piece_mostly_inside_another_piece_is_joined_whatever_each_was_taken_for():
+    """An italic y whose strokes came apart: the left arm lies inside the box of the rest."""
+    from pipeline.recognize import repair
+    arm, rest = sym("question", 135, 101, 10, 20, conf=0.96), sym("upper_J", 136, 110, 19, 29, conf=0.99)
+    out = repair([arm, rest], 24.5, Always("lower_y"))
+    assert [s.cls for s in out] == ["lower_y"] and out[0].box == Box(135, 81, 155, 110)
+    assert len(repair([arm, rest], 24.5, Always("lower_y", sure=0.7))) == 2      # joined shape not recognised
+    root = sym("sqrt", 130, 112, 40, 40)                                         # what stands under a radical
+    assert len(repair([root, sym("xX", 150, 108, 14, 14)], 24.5, Always("wW"))) == 2
+
+
+def test_broken_letter_in_a_numerator_is_joined_past_the_denominator():
+    """Sorted from left to right, the denominator comes between the two halves of an h above it."""
+    from pipeline.recognize import repair
+    stem, two, arch = (sym("rbracket", 153, 40, 12, 31, conf=0.58), sym("digit_2", 153, 98, 18, 30),
+                       sym("lambda", 165, 41, 10, 21, conf=0.53))
+    out = repair([stem, two, arch], 30.5, Always("lower_h", sure=0.95))
+    assert sorted(s.cls for s in out) == ["digit_2", "lower_h"]
+
+
+def test_letters_with_a_descender_tell_the_scale():
+    assert refine_scale([sym("lower_y", 10, 106, 12, 19)]) == pytest.approx(20.0)

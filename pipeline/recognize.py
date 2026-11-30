@@ -36,30 +36,46 @@ def repair(symbols, scale: float, classifier):
     """Second chances for uncertain symbols, decided by the classifier itself.
 
     At about 24 px per capital, thin strokes can break (n -> two stems) and
-    letters 1 px apart can touch (rn). Two adjacent pieces that are both
-    uncertain are joined if the joined shape is recognised confidently;
-    a wide uncertain blob is cut at its thinnest column if both halves are.
+    letters 1 px apart can touch (rn). Two pieces side by side that are both
+    uncertain are joined if the joined shape is recognised confidently; so are
+    two pieces of which one lies mostly inside the other's box (an italic y
+    whose two strokes came apart), whatever was made of each alone; a wide
+    uncertain blob is cut at its thinnest column if both halves are confident.
     """
     classes = classifier.classes
     syms = sorted([s for s in symbols if s.kind == "symbol"], key=lambda s: s.box.x0)
     others = [s for s in symbols if s.kind != "symbol"]
     need = config.REPAIR_CONF
 
-    # join pairs
+    # join pairs: a piece and the next one beside it (a numerator's pieces are not parted by
+    # the denominator below them, which comes between the two when sorted from left to right)
     i = 0
-    while i + 1 < len(syms):
-        a, b = syms[i], syms[i + 1]
-        box = a.box.union(b.box)
-        if (max(a.conf, b.conf) < config.CONF_MIN and b.box.x0 - a.box.x1 <= 0.15 * scale
-                and a.box.y_overlap(b.box) >= 0.5 * min(a.box.h, b.box.h)
-                and box.w <= 1.5 * scale and box.h <= 1.6 * scale):
+    while i < len(syms):
+        a, joined = syms[i], None
+        for j in range(i + 1, len(syms)):
+            b = syms[j]
+            if b.box.x0 - a.box.x1 > 0.15 * scale:
+                break                                   # sorted by left edge: nothing nearer follows
+            box = a.box.union(b.box)
+            if box.w > 1.5 * scale or box.h > 1.6 * scale:
+                continue
+            beside = a.box.y_overlap(b.box) >= 0.5 * min(a.box.h, b.box.h)
+            unsure = max(a.conf, b.conf) < config.CONF_MIN and beside
+            shared = a.box.x_overlap(b.box) * a.box.y_overlap(b.box)
+            nested = shared >= 0.6 * min(a.box.w * a.box.h, b.box.w * b.box.h) and "sqrt" not in (a.cls, b.cls)
+            if not (unsure or nested):
+                continue
             mask = np.zeros((box.h, box.w), bool)
             for s in (a, b):
                 mask[s.box.y0 - box.y0:s.box.y1 - box.y0, s.box.x0 - box.x0:s.box.x1 - box.x0] |= s.mask
             p = classifier.predict(normalize_crop(mask, scale)[None])[0]
-            if p.max() >= need and p.max() > max(a.conf, b.conf):
-                syms[i:i + 2] = [_new_symbol(mask, box.x0, box.y0, scale, p, classes)]
-                continue
+            if p.max() >= need and p.max() > (min(a.conf, b.conf) - 1e-6 if nested else max(a.conf, b.conf)):
+                joined = (j, _new_symbol(mask, box.x0, box.y0, scale, p, classes))
+                break
+        if joined is not None:
+            del syms[joined[0]]
+            syms[i] = joined[1]
+            continue                                    # the joined symbol may take a third piece
         i += 1
 
     # cut wide blobs

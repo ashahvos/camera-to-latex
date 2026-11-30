@@ -61,9 +61,9 @@ def select_line(blobs, scale: float, shape) -> list:
     """Keep only the row of ink nearest the middle of the photo.
 
     Blobs are grouped into rows by their vertical extent (gaps under 0.3
-    line scales bridged). A thin bar with a row just above and a row just
-    below it (a display-style fraction) joins those rows into one. Among rows
-    near the centre, the one with the most ink wins.
+    line scales bridged). A thin bar with a real symbol right above and right
+    below it (a display-style fraction) joins the rows of those symbols into
+    one. Among rows near the centre, the one with the most ink wins.
     """
     if len(blobs) <= 1:
         return list(blobs)
@@ -77,19 +77,22 @@ def select_line(blobs, scale: float, shape) -> list:
             rows[-1]["blobs"].append(b)
         else:
             rows.append({"y0": b.box.y0, "y1": b.box.y1, "blobs": [b]})
+    # A fraction bar ties the pieces right above and right below it into one row with itself,
+    # whichever rows they fell into: a numerator often comes within reach of the letters beside
+    # the fraction and joins their row, which would leave the denominator behind as a row of its own.
+    plain_bars = []
     for bar in sorted(bars, key=lambda b: -b.box.w):
-        def overlaps(r):
-            return any(bar.box.x_overlap(b.box) > 0 for b in r["blobs"])
-        above = [r for r in rows if r["y1"] <= bar.box.y0 + 1 and bar.box.y0 - r["y1"] <= 1.0 * scale and overlaps(r)]
-        below = [r for r in rows if r["y0"] >= bar.box.y1 - 1 and r["y0"] - bar.box.y1 <= 1.0 * scale and overlaps(r)]
+        above, below = _bar_neighbours(bar, blobs, scale)
+        if not (above and below):
+            plain_bars.append(bar)
+            continue
+        tied = [r for r in rows if any(o is x for o in above + below for x in r["blobs"])]
+        merged = {"y0": min([r["y0"] for r in tied] + [bar.box.y0]), "y1": max([r["y1"] for r in tied] + [bar.box.y1]),
+                  "blobs": [x for r in tied for x in r["blobs"]] + [bar]}
+        rows = [r for r in rows if not any(r is t for t in tied)] + [merged]
+    for bar in plain_bars:                       # minus signs, the bars of = and the like
         inside = [r for r in rows if r["y0"] <= bar.box.cy <= r["y1"]]
-        if above and below:
-            a = max(above, key=lambda r: r["y1"])
-            b = min(below, key=lambda r: r["y0"])
-            merged = {"y0": min(a["y0"], b["y0"]), "y1": max(a["y1"], b["y1"]),
-                      "blobs": a["blobs"] + b["blobs"] + [bar]}
-            rows = [r for r in rows if r is not a and r is not b] + [merged]
-        elif inside:
+        if inside:
             inside[0]["blobs"].append(bar)
         else:
             near = min(rows, key=lambda r: min(abs(r["y0"] - bar.box.cy), abs(r["y1"] - bar.box.cy)),
@@ -128,24 +131,26 @@ def select_line(blobs, scale: float, shape) -> list:
 
 # ------------------------------------------------------- 4. fraction bars ---
 def _is_bar(b: Blob, scale: float) -> bool:
+    """A thin horizontal stroke. A long bar on a slightly tilted page is a pixel or two taller
+    than it is thick, and the first guess of the scale can be too small: anything at least six
+    times as wide as tall is a bar whatever the scale."""
     w, h = b.box.w, b.box.h
-    return w >= config.FRACTION_BAR_ASPECT * h and h <= 0.25 * scale
+    return w >= config.FRACTION_BAR_ASPECT * h and (h <= 0.25 * scale or w >= 6 * h)
 
 
-def mark_fraction_bars(blobs, scale: float) -> None:
-    """Mark thin bars that have a real symbol right above and right below.
+def _bar_neighbours(bar: Blob, blobs, scale: float):
+    """The real symbols right above and right below a thin bar: (above, below).
 
-    Must run before merge_parts so a numerator is never glued to its bar. A
-    neighbour counts only if it is at least FRACTION_NEIGHBOR_MIN line scales
-    tall (so the second bar of '=' or the dots of a division sign don't), and
-    no other bar sits between it and the candidate.
+    A neighbour counts only if it is at least FRACTION_NEIGHBOR_MIN line scales
+    tall (so the second bar of '=' or the dots of a division sign don't), lies
+    with at least half its width over or under the bar, is no farther from it
+    than FRACTION_MAX_GAP, and no other bar sits between the two.
     """
-    bars = [b for b in blobs if _is_bar(b, scale) and b.box.w >= 0.4 * scale]
     max_gap = config.FRACTION_MAX_GAP * scale
     min_h = config.FRACTION_NEIGHBOR_MIN * scale
     all_bars = [b for b in blobs if _is_bar(b, scale)]
 
-    def blocked(bar, other):
+    def blocked(other):
         lo, hi = sorted([bar.box.cy, other.box.cy])
         for c in all_bars:
             if c is bar or c is other:
@@ -154,19 +159,29 @@ def mark_fraction_bars(blobs, scale: float) -> None:
                 return True
         return False
 
-    for bar in bars:
-        above = below = False
-        for o in blobs:
-            if o is bar or o.box.h < min_h:
-                continue
-            if bar.box.x_overlap(o.box) < 0.5 * o.box.w:
-                continue
-            if o.box.y1 <= bar.box.y0 + 1 and bar.box.y0 - o.box.y1 <= max_gap:
-                above = above or not blocked(bar, o)
-            elif o.box.y0 >= bar.box.y1 - 1 and o.box.y0 - bar.box.y1 <= max_gap:
-                below = below or not blocked(bar, o)
-        if above and below:
-            bar.kind = "fracbar"
+    above, below = [], []
+    for o in blobs:
+        if o is bar or o.box.h < min_h or bar.box.x_overlap(o.box) < 0.5 * o.box.w:
+            continue
+        if o.box.y1 <= bar.box.y0 + 1 and bar.box.y0 - o.box.y1 <= max_gap:
+            if not blocked(o):
+                above.append(o)
+        elif o.box.y0 >= bar.box.y1 - 1 and o.box.y0 - bar.box.y1 <= max_gap:
+            if not blocked(o):
+                below.append(o)
+    return above, below
+
+
+def mark_fraction_bars(blobs, scale: float) -> None:
+    """Mark thin bars that have a real symbol right above and right below.
+
+    Must run before merge_parts so a numerator is never glued to its bar.
+    """
+    for bar in blobs:
+        if _is_bar(bar, scale) and bar.box.w >= 0.4 * scale:
+            above, below = _bar_neighbours(bar, blobs, scale)
+            if above and below:
+                bar.kind = "fracbar"
 
 
 # ----------------------------------------------------------------- 5. merge ---
