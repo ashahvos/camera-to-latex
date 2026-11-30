@@ -271,7 +271,8 @@ def _group_roots(els, cap: float, table: SymbolTable):
     for r in roots:
         if id(r) in taken:
             continue
-        hook = r.box.x0 + 0.45 * r.box.h
+        # the hook's width does not grow with a tall radical (one over a fraction): at most that of an ordinary one
+        hook = r.box.x0 + 0.45 * min(r.box.h, 1.5 * cap)
         inside = [o for o in els if o is not r and id(o) not in taken
                   and hook < o.box.cx < r.box.x1 + 2 and r.box.y0 < o.box.cy < r.box.y1]
         if not inside:
@@ -457,6 +458,10 @@ def _pick_member(e: El, i: int, group: Group, word: list[int], mode: str, table:
         if t == "tall" or c < 0.37 - 0.1:
             return "vert"
         if mode == "math":
+            # In formulas the letters are italic: the capital I, with its serifs, is about 0.64 times
+            # as wide as tall, the l a thin stroke of 0.33 (in upright text the two are too alike).
+            if e.box.w >= 0.5 * e.box.h:
+                return "upper_I"
             return "upper_I" if any(_looks_upper(o) for o in (prev, nxt)) else "lower_l"
         if any(_looks_lower(o) for o in others):
             return "lower_l"

@@ -78,3 +78,19 @@ def test_digit_context_fixes_l_versus_1():
 def test_command_followed_by_letter_gets_space():
     out = run([sym("upper_Delta", 10, 100, 14, 20), sym("lower_t", 26, 100, 7, 18)])
     assert out.latex == "\\Delta t"
+
+
+def test_capital_i_and_l_by_width_in_formulas():
+    """In formulas the italic capital I is wide (serifs), the l a thin stroke; the classifier calls both lI."""
+    wide = run([sym("lower_n", 10, 100, 12, 13), sym("lI", 26, 100, 13, 20)])
+    thin = run([sym("lower_n", 10, 100, 12, 13), sym("lI", 26, 100, 7, 20)])
+    assert wide.latex == "nI" and thin.latex == "nl"
+    in_text = run([sym("lower_n", 10, 100, 12, 13), sym("lI", 26, 100, 13, 20)], mode="text")
+    assert in_text.latex == "nl"                 # upright I and l are too alike: text goes by the neighbours
+
+
+def test_tall_root_over_a_fraction():
+    """A radical three capitals tall has a hook no wider than an ordinary one: its content starts close to it."""
+    out = run([sym("sqrt", 10, 110, 50, 60), sym("lower_a", 30, 76, 11, 13), bar(26, 80, 20),
+               sym("lower_b", 30, 104, 11, 20)])
+    assert out.latex == "\\sqrt{\\frac{a}{b}}"

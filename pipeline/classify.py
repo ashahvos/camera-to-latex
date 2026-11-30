@@ -108,12 +108,15 @@ HEIGHT_RATIO = {"cap": 1.0, "x": 0.68, "desc": 0.95, "tall": 1.4, "op": 0.6,
                 "raised": 0.35, "dot": 0.15, "line": 0.06, "big": 1.5}
 
 
-def refine_scale(symbols, table: SymbolTable | None = None, min_conf: float | None = None) -> float | None:
+def refine_scale(symbols, table: SymbolTable | None = None, min_conf: float | None = None,
+                 sure_conf: float | None = None) -> float | None:
     """Better line scale once classes are known, or None if too few clues.
 
     Uses confident symbols whose class has a single height type: capitals and
     digits give the capital height directly; x-height letters give it through
-    the usual x-height ratio.
+    the usual x-height ratio. With sure_conf set, a hesitant reading (below
+    sure_conf) only counts when no surer symbol of its kind is on the line: a
+    small letter half taken for a capital must not shrink the capital height.
     """
     table = table or load_symbols()
     min_conf = config.CONF_MIN if min_conf is None else min_conf
@@ -123,9 +126,15 @@ def refine_scale(symbols, table: SymbolTable | None = None, min_conf: float | No
             continue
         heights = table.class_heights(s.cls)
         if heights == {"cap"}:
-            caps.append(s.box.h)
+            caps.append((s.box.h, s.conf))
         elif heights == {"x"}:
-            xs.append(s.box.h)
+            xs.append((s.box.h, s.conf))
+
+    def heights_of(votes):
+        sure = [h for h, c in votes if sure_conf is not None and c >= sure_conf]
+        return sure or [h for h, _ in votes]
+
+    caps, xs = heights_of(caps), heights_of(xs)
     # Scripts only ever make symbols smaller, so the upper quartile of the
     # capitals is used, and the x-height estimate wins when every capital on
     # the line is script-sized (x^2 + y^2 = r^2 has only small digits).

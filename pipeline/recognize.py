@@ -6,12 +6,12 @@ import time
 import numpy as np
 
 import config
-from .classify import Classifier, apply_predictions, refine_scale
+from .classify import HEIGHT_RATIO, Classifier, apply_predictions, refine_scale
 from .layout import layout_line
-from .preprocess import binarize, normalize_crop, orient, to_gray
-from .segment import segment
+from .preprocess import binarize, is_camera_frame, normalize_crop, orient, to_gray
+from .segment import build_symbols, estimate_scale, mark_fraction_bars, merge_parts, segment
 from .symbols import load_symbols
-from .types import Box, LineResult, Symbol
+from .types import Blob, Box, LineResult, Symbol
 
 
 def _classify(symbols, scale, classifier):
@@ -90,6 +90,127 @@ def repair(symbols, scale: float, classifier):
     return sorted(out + others, key=lambda s: s.box.x0)
 
 
+def split_roots(symbols, scale: float, classifier):
+    """Take a radical and what stands under its bar apart again.
+
+    On a short line the radical itself sets the first guess of the line scale, which then
+    comes out about half too large. The letters under the bar then count as small pieces
+    inside a bigger symbol (like the rings of %) and are glued to the radical, and the whole
+    is read as one wrong symbol. If the biggest piece of a symbol, taken alone, is clearly a
+    radical, the pieces are separated and grouped again with a scale taken from the radical.
+    Returns (symbols, heights of the radicals that were taken apart).
+    """
+    import cv2
+    out, roots = [], []
+    for s in symbols:
+        n = 0
+        if s.kind == "symbol":
+            n, labels, stats, _ = cv2.connectedComponentsWithStats(s.mask.astype(np.uint8), connectivity=8)
+        if n < 3:                                           # background and one piece: nothing to take apart
+            out.append(s)
+            continue
+        big = max(range(1, n), key=lambda k: int(stats[k, 2]) * int(stats[k, 3]))
+        x, y, w, h = (int(v) for v in stats[big, :4])
+        if w < 0.8 * s.box.w or h < 0.8 * s.box.h:          # the biggest piece must span the symbol, as a radical does
+            out.append(s)
+            continue
+        p = classifier.predict(normalize_crop(labels[y:y + h, x:x + w] == big, scale)[None])[0]
+        k = int(np.argmax(p))
+        if classifier.classes[k] != "sqrt" or p[k] < config.REPAIR_CONF:
+            out.append(s)
+            continue
+        blobs = [Blob(Box(int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 0] + stats[i, 2]),
+                          int(stats[i, 1] + stats[i, 3])), int(stats[i, 4]), [i])
+                 for i in range(1, n) if i != big and stats[i, 4] >= config.MIN_BLOB_AREA]
+        inner = min(scale, h / HEIGHT_RATIO["tall"], estimate_scale(blobs) if blobs else scale)
+        mark_fraction_bars(blobs, inner)
+        groups = merge_parts(blobs, inner) + [[Blob(Box(x, y, x + w, y + h), int(stats[big, 4]), [big])]]
+        parts = build_symbols(labels, groups)
+        for t in parts:
+            t.box = Box(t.box.x0 + s.box.x0, t.box.y0 + s.box.y0, t.box.x1 + s.box.x0, t.box.y1 + s.box.y0)
+        _classify(parts, inner, classifier)
+        out.extend(parts)
+        roots.append(h)
+    return sorted(out, key=lambda s: s.box.x0), roots
+
+
+def full_detail(gray: np.ndarray):
+    """The frame with every row the camera delivered, binarized, and how much larger it is.
+
+    orient() flattens a frame to true proportions and so gives away half of its rows. Widening
+    it instead keeps them. The widened frame is only used for a second look at single symbols
+    (split_touching). Returns (None, 1.0) when there is nothing to gain: the image is not a
+    frame from the board, the camera's pixels are square, or a region of interest is set.
+    """
+    if config.ROI or not is_camera_frame(gray) or config.PIXEL_ASPECT < 1.5:
+        return None, 1.0
+    wide = orient(gray, keep="height")
+    k = wide.shape[0] / float(orient(gray).shape[0])
+    return binarize(wide), k
+
+
+def split_touching(symbols, scale: float, classifier, wide: np.ndarray, k: float):
+    """Separate two symbols that touch one above the other, such as a letter and its exponent.
+
+    After flattening, a gap of one or two of the camera's rows between an exponent and its
+    base closes, and the pair is cut as one symbol and read as something else (c with its
+    exponent 2 looks like &). In the frame's full detail the gap is still there. A symbol
+    that is one piece of ink here but falls into pieces there, lying one above the other,
+    is replaced by those pieces if the classifier recognises every one of them.
+    """
+    import cv2
+    out, n_split = [], 0
+    pad = 2
+    for s in symbols:
+        pieces = None
+        if s.kind == "symbol" and cv2.connectedComponents(s.mask.astype(np.uint8), connectivity=8)[0] == 2:
+            x0, y0 = max(0, int(k * s.box.x0) - pad), max(0, int(k * s.box.y0) - pad)
+            x1, y1 = int(np.ceil(k * s.box.x1)) + pad, int(np.ceil(k * s.box.y1)) + pad
+            sub = wide[y0:y1, x0:x1].astype(np.uint8)
+            # the symbol's own ink, enlarged to this view: ink of neighbours in the window is not looked at
+            own = np.zeros(sub.shape, np.uint8)
+            big = cv2.resize(s.mask.astype(np.uint8), (max(1, int(round(k * s.box.w))), max(1, int(round(k * s.box.h)))),
+                             interpolation=cv2.INTER_NEAREST)
+            oy, ox = int(k * s.box.y0) - y0, int(k * s.box.x0) - x0
+            hh, ww = min(big.shape[0], own.shape[0] - oy), min(big.shape[1], own.shape[1] - ox)
+            own[oy:oy + hh, ox:ox + ww] = big[:hh, :ww]
+            own = cv2.dilate(own, np.ones((3, 3), np.uint8))
+            n, labels, stats, _ = cv2.connectedComponentsWithStats(sub, connectivity=8)
+            ids = [i for i in range(1, n) if stats[i, 4] >= k * k * config.MIN_BLOB_AREA
+                   and np.count_nonzero((labels == i) & (own > 0)) >= 0.5 * stats[i, 4]]
+            if len(ids) >= 2:
+                blobs = [Blob(Box(int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 0] + stats[i, 2]),
+                                  int(stats[i, 1] + stats[i, 3])), int(stats[i, 4]), [i]) for i in ids]
+                groups = merge_parts(blobs, k * scale)      # an i and its dot stay one symbol
+                parts = build_symbols(labels, groups) if len(groups) >= 2 else []
+                parts = [t for t in parts if t.kind == "symbol"]
+                apart = all(a.box.y_overlap(b.box) < 0.7 * min(a.box.h, b.box.h)
+                            for i, a in enumerate(parts) for b in parts[i + 1:])
+                if len(parts) == len(groups) >= 2 and apart:
+                    probs = classifier.predict(np.stack([normalize_crop(t.mask, k * scale) for t in parts]))
+                    if float(probs.max(axis=1).min()) >= config.REPAIR_CONF:
+                        pieces = []
+                        for t, pr in zip(parts, probs):
+                            bx0, by0 = int((t.box.x0 + x0) / k), int((t.box.y0 + y0) / k)
+                            bx1 = max(bx0 + 1, int(np.ceil((t.box.x1 + x0) / k)))
+                            by1 = max(by0 + 1, int(np.ceil((t.box.y1 + y0) / k)))
+                            small = cv2.resize(t.mask.astype(np.float32), (bx1 - bx0, by1 - by0),
+                                               interpolation=cv2.INTER_AREA) >= 0.4
+                            if not small.any():
+                                pieces = None
+                                break
+                            piece = Symbol(box=Box(bx0, by0, bx1, by1), mask=small,
+                                           crop=normalize_crop(small, scale))
+                            apply_predictions([piece], pr[None], classifier.classes)
+                            pieces.append(piece)
+        if pieces:
+            out.extend(pieces)
+            n_split += 1
+        else:
+            out.append(s)
+    return sorted(out, key=lambda s: s.box.x0), n_split
+
+
 def _trim(mask: np.ndarray) -> np.ndarray:
     ys, xs = np.nonzero(mask)
     return mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
@@ -100,10 +221,15 @@ def recognize(image: np.ndarray, classifier: Classifier, mode: str = "auto",
     """Run the whole pipeline on one photo (raw camera frame or saved image).
 
     Two passes: crops are cut with a first guess of the line scale, then cut
-    again if the classes show the guess was off by more than 15 %.
+    again if the classes show the guess was off by more than 15 %. Between
+    the passes, symbols that were cut wrongly get a second look: a radical
+    glued to what is under it (split_roots), an exponent touching its base
+    (split_touching), broken or touching letters the classifier is unsure of
+    (repair).
     """
     t0 = time.perf_counter()
     gray = to_gray(image)
+    wide, k = (None, 1.0) if oriented else full_detail(gray)
     if not oriented:
         gray = orient(gray)
     binary = binarize(gray)
@@ -112,7 +238,18 @@ def recognize(image: np.ndarray, classifier: Classifier, mode: str = "auto",
     if not symbols:
         return LineResult("", "text" if mode == "auto" else mode, [], scale, cut_off, ["no ink found"])
     _classify(symbols, scale, classifier)
-    better = refine_scale(symbols, load_symbols())
+    roots = []
+    if config.REPAIR and config.LAYOUT_LEVEL >= 3 and mode != "text":
+        symbols, roots = split_roots(symbols, scale, classifier)
+        if roots:
+            notes.append(f"radical taken apart from what is under it ({len(symbols)} symbols)")
+    if config.REPAIR and wide is not None:
+        symbols, n_split = split_touching(symbols, scale, classifier, wide, k)
+        if n_split:
+            notes.append(f"touching symbols separated: {n_split}")
+    better = refine_scale(symbols, load_symbols(), sure_conf=config.REPAIR_CONF)
+    if better is None and roots:                # nothing else to measure the line by
+        better = float(np.median(roots)) / HEIGHT_RATIO["tall"]
     if better and abs(better / scale - 1.0) > 0.15:
         notes.append(f"line scale {scale:.1f} -> {better:.1f} px")
         scale = better

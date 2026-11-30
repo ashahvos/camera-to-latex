@@ -24,7 +24,7 @@ Design choices: the slide deck.
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate     # Python 3.10-3.13
 pip install -r requirements.txt
-python -m pytest -q                                      # 60 tests, no board needed
+python -m pytest -q                                      # 69 tests, no board needed
 
 python -m model.make_synthetic                           # synthetic crops (about 1 min)
 python -m model.train                                    # CNN (TensorFlow); or --backend sklearn
@@ -59,6 +59,7 @@ undoes it before anything else looks at a frame:
 | A symbol sheet: `tools.crop_sheet` | Columns are interpolated: 320 x 240 becomes 640 x 240, which keeps the detail of the small symbols |
 | Any image that is not 320 x 240 | Left as it is: it did not come straight from the board |
 | Fake photos: `tools.make_test_lines --render` | Made with the camera's stretch and read like real ones |
+| A second look at single symbols: `pipeline.recognize.split_touching` | Uses the widened frame, which keeps every row, to part an exponent from the base it touches after flattening |
 
 Photographs are always saved as the board sent them (320 x 240, stretched), so opened in an
 image viewer they look tall and thin; the viewfinder and the app show the corrected picture.
@@ -130,6 +131,18 @@ test lines were not read. The classifier of 28 Nov was trained on sheet photogra
 been stretched 1.95 times by hand (320 to 624 pixels wide); `tools/crop_sheet.py` now widens
 photographs from the board itself and still accepts photographs stretched that way.
 
+Second change of 29 Nov 2026 (Task 3, symbol cutting), tried on the 20 development
+photographs and on simulated photographs only: a radical is taken apart from what stands
+under its bar when the two were cut as one symbol; an exponent that touches its base is
+separated with the help of the frame's full detail; a hesitant reading no longer lowers the
+capital height of the line when a surer symbol is there; in formulas the italic capital I is
+told from the letter l by its width; a tall radical over a fraction takes the fraction as its
+content. With the committed classifier re-computed in NumPy, the development lines went from
+15 to 19 of 20 (the remaining one, hbar next to omega, is printed closer than one pixel of
+the camera), two simulated sets of 80 from 63 to 66 each and a third from 55 to 59, with no
+line lost. These changes were chosen by looking at the development lines, so that figure is
+optimistic; the measurement that counts is the one on the 60 test lines.
+
 ## Corrections to the guides
 
 - **Tasks guide, Task 1, table "Predicted size of printed material".** The depth of the
@@ -144,4 +157,4 @@ photographs from the board itself and still accepts photographs stretched that w
   until 29 Nov 2026, so the command failed with "No module named tools.review_results".
 - **Set-up guide, quick start.** Fake photos now have the camera's stretch: opened in an
   image viewer they look tall and thin, and capitals are 24 pixels tall after the correction.
-- **Both guides, `python -m pytest -q`.** The run now ends with "60 passed", not "48 passed".
+- **Both guides, `python -m pytest -q`.** The run now ends with "69 passed", not "48 passed".
