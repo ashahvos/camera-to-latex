@@ -5,12 +5,16 @@
   python -m pipeline.main --pdf                rebuild out/document.pdf from the session
   python -m pipeline.main --new                start a new session (old one is kept)
 
-Live keys (click the window first):
+Live keys (click the window first; every key is also a button in the window):
   SPACE  read the line in view          a / ENTER  accept the line
-  e      edit the LaTeX, then accept    r          reject, back to live view
+  e      edit the LaTeX in the window   r          reject, back to live view
   m      mode: auto -> text -> math     u          undo the last accepted line
   p      build and open the PDF         s          save this frame to data/raw
-  q / ESC  quit (builds the PDF)
+  h      help                           + / -      larger or smaller text
+  t      light or dark window           q          quit (builds the PDF)
+  ESC    one step back: out of the help or the edit, from a reading to the live view;
+         from the live view it quits
+The window can be resized or maximised, and everything in it follows: see pipeline/ui.py.
 """
 from __future__ import annotations
 
@@ -19,33 +23,18 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import config
 from pipeline.classify import Classifier
 from pipeline.latexdoc import Session, check_line, open_file, preflight
-from pipeline.preprocess import orient, to_gray
-from pipeline.recognize import draw_result, recognize
+from pipeline.preprocess import orient
+from pipeline.recognize import recognize
 from pipeline.symbols import load_symbols
 
 MODES = ("auto", "text", "math")
-
-
-def edit_text(text: str) -> str:
-    """Ask for a corrected line in the terminal, pre-filled where possible."""
-    try:
-        import readline
-        readline.set_startup_hook(lambda: readline.insert_text(text))
-        try:
-            return input("edit> ").strip() or text
-        finally:
-            readline.set_startup_hook()
-    except (ImportError, AttributeError):
-        print(f"current: {text}")
-        return input("new (empty = keep): ").strip() or text
+MODE_SAYS = {"auto": "Mode: Auto", "text": "Mode: Text", "math": "Mode: Math"}
 
 
 def accept(session: Session, latex: str, mode: str, frame=None) -> bool:
@@ -68,10 +57,10 @@ def accept(session: Session, latex: str, mode: str, frame=None) -> bool:
     return True
 
 
-def build(session: Session, show: bool = True) -> None:
+def build(session: Session, show: bool = True) -> bool:
     if not session.lines:
         print("no lines yet")
-        return
+        return False
     ok, pdf, msg = session.build_pdf()
     if ok:
         print(f"PDF: {pdf}")
@@ -79,6 +68,7 @@ def build(session: Session, show: bool = True) -> None:
             open_file(pdf)
     else:
         print("PDF build failed:\n" + msg)
+    return bool(ok)
 
 
 def describe(result) -> str:
@@ -88,8 +78,44 @@ def describe(result) -> str:
     return f"[{result.mode}] {result.latex}{extra}{notes}"
 
 
+def _short(path) -> str:
+    """A path as the window shows it: from the project folder on, where it lies inside it."""
+    try:
+        return str(Path(path).resolve().relative_to(Path(config.ROOT).resolve()))
+    except (ValueError, AttributeError, OSError):
+        return str(path)
+
+
+def _look(view, key: str, win=None):
+    """Keys that only change how the window looks. False if `key` is not one of them;
+    'limit' if larger text was asked for and the window has no room for it."""
+    from pipeline import ui
+    if key in ("h", "?", "f1"):
+        view.help = True
+    elif key in ("+", "=", "-", "_"):
+        sizes, before = ui.TEXT_SCALES, view.text_scale
+        i = min(range(len(sizes)), key=lambda j: abs(sizes[j] - view.text_scale))
+        view.text_scale = sizes[min(len(sizes) - 1, i + 1) if key in ("+", "=") else max(0, i - 1)]
+        if key in ("+", "=") and win is not None:
+            win.show(view)
+            if win.screen.limited:                          # the step changed nothing: take it back
+                view.text_scale = before
+                return "limit"
+    elif key == "t":
+        view.theme = "light" if view.theme == "dark" else "dark"
+    else:
+        return False
+    if not view.help:
+        ui.save_look(view)                                  # the window opens the same way the next time
+    return True
+
+
 def run_images(paths, clf, session, mode, do_accept, show):
     import cv2
+    win = previews = view = None
+    if show:
+        from pipeline import ui
+        win, previews, view = ui.Window(cv2), ui.Previewer(), ui.View(state="show", mode=mode, **ui.load_look())
     for p in paths:
         img = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
         if img is None:
@@ -97,86 +123,160 @@ def run_images(paths, clf, session, mode, do_accept, show):
             continue
         res = recognize(img, clf, mode=mode)
         print(f"{p}: {describe(res)}")
-        if show:
-            cv2.imshow("result", draw_result(orient(img), res))
-            cv2.waitKey(0)
+        if win is not None:
+            view.picture, view.result, view.title, view.help = orient(img), res, Path(p).name, False
+            view.lines = len(session.lines)
+            view.last = session.lines[-1]["latex"] if session.lines else ""
+            while True:
+                view.preview = previews.get(res.latex, res.mode)
+                win.show(view)
+                k = win.key(30)
+                if win.closed():
+                    win = None                              # closed with its X: read the rest without showing
+                    break
+                if k is None:
+                    continue
+                if view.help:
+                    view.help = False
+                    continue
+                c = k.lower() if len(k) == 1 else k
+                if _look(view, c, win):
+                    continue
+                if c in ("q", "\x1b"):
+                    win.close()
+                    win = None
+                    break
+                if c in (" ", "\r", "\n", "n", "right"):
+                    break
         if do_accept:
             accept(session, res.latex, res.mode, img)
-    if show:
-        cv2.destroyAllWindows()
-
-
-def _panel(view: np.ndarray, lines: list[str]) -> np.ndarray:
-    import cv2
-    h = 22 * len(lines) + 10
-    bar = np.full((h, view.shape[1], 3), 30, np.uint8)
-    for i, t in enumerate(lines):
-        cv2.putText(bar, t[:95], (8, 22 * (i + 1)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1,
-                    cv2.LINE_AA)
-    return np.vstack([view, bar])
+    if win is not None:
+        win.close()
 
 
 def run_live(clf, session, mode, port):
     import cv2
+    from pipeline import ui
     from pipeline.capture import Camera, FrameGrabber
     cam = Camera(port).open()
     print("board answers: %dx%d, %d byte(s) per pixel" % cam.ping())
     grabber = FrameGrabber(cam)
     grabber.start()
-    result, frozen, accepted_now = None, None, 0
-    help_line = "SPACE read  a accept  e edit  r reject  m mode  u undo  p pdf  s save  q quit"
+    win, view, notice, previews = ui.Window(cv2), ui.View(mode=mode, **ui.load_look()), ui.Notice(), ui.Previewer()
+    previews.get("x^{2}", "math")               # starts the typesetter while the first line is being shown
+    print("the window is open: click it, then use the keys shown along its bottom edge (h = help)")
+    result, frozen, editor, accepted_now = None, None, None, 0
+    seen, seen_at = -1, 0.0
+
+    def busy(text: str) -> None:
+        """Says what is being done before a step that takes a second (pdflatex)."""
+        view.message, view.level = text, "info"
+        win.show(view)
+        win.pump()
+
     try:
         while True:
+            view.lines = len(session.lines)
+            view.last = session.lines[-1]["latex"] if session.lines else ""
             if frozen is None:
                 frame, err = grabber.latest()
-                if frame is None:
-                    view = np.full((480, 640, 3), 40, np.uint8)
-                else:
-                    g = orient(frame)
-                    view = cv2.cvtColor(cv2.resize(g, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST),
-                                        cv2.COLOR_GRAY2BGR)
-                status = err or f"live  frames {grabber.count}"
-                text = [f"mode {mode}   lines {len(session.lines)}   {status}", help_line]
+                if grabber.count != seen:
+                    seen, seen_at = grabber.count, time.time()
+                view.state, view.result, view.preview = "live", None, None
+                view.picture = orient(frame) if frame is not None else None
+                view.camera, view.fresh = err or "", time.time() - seen_at < 0.4
             else:
-                view = draw_result(orient(frozen), result)
-                text = [f"mode {result.mode}: {result.latex}",
-                        "; ".join(result.notes)[:95], help_line]
-            cv2.imshow("camera to latex", _panel(view, text))
-            k = cv2.waitKey(30) & 0xFF
-            if k == 255:
-                continue
-            if k in (ord("q"), 27):
+                view.state, view.result, view.camera = ("edit" if editor else "read"), result, ""
+                view.text, view.cursor = (editor.text, editor.cursor) if editor else ("", 0)
+                view.preview = previews.get(editor.text if editor else result.latex, result.mode)
+            view.message, view.level = notice.current()
+            win.show(view)
+            k = win.key(30)
+            if win.closed():
                 break
-            if k == ord(" "):
+            if k is None:
+                continue
+            if view.help:                                   # any key closes the help
+                view.help = False
+                continue
+            if editor is not None:                          # every key goes to the line being edited
+                done = editor.key(k)
+                if done == "cancel":
+                    editor = None
+                    notice.say("Edit cancelled")
+                elif done == "accept":
+                    busy("Checking ...")
+                    if accept(session, editor.text.strip() or result.latex, result.mode, frozen):
+                        accepted_now += 1
+                        notice.say(f"Line {len(session.lines)} added", "ok")
+                        result, frozen, editor, grabber.paused = None, None, None, False
+                    else:
+                        notice.say("Does not compile: correct it, or ESC to cancel", "error", 15)
+                continue
+            c = k.lower() if len(k) == 1 else k
+            if c == "q" or (c == "\x1b" and frozen is None):
+                break
+            looked = _look(view, c, win)
+            if looked:
+                if looked == "limit":
+                    notice.say("Largest text for this window size")
+                continue
+            if c == " ":
+                if frozen is not None:
+                    notice.say("A to accept, R to retry")
+                    continue
                 frame, _ = grabber.latest()
-                if frame is not None:
-                    frozen = frame.copy()
-                    grabber.paused = True
-                    result = recognize(frozen, clf, mode=mode)
-                    print(describe(result))
-            elif k in (ord("a"), 13, 10) and frozen is not None:
+                if frame is None:
+                    notice.say("No picture yet", "warn")
+                    continue
+                frozen = frame.copy()
+                grabber.paused = True
+                view.picture = orient(frozen)
+                result = recognize(frozen, clf, mode=mode)
+                print(describe(result))
+                notice.clear()
+            elif c in ("a", "\r", "\n") and frozen is not None:
+                if result.latex:
+                    busy("Checking ...")
                 if accept(session, result.latex, result.mode, frozen):
                     accepted_now += 1
-                    frozen, grabber.paused = None, False
-            elif k == ord("e") and frozen is not None:
-                new = edit_text(result.latex)
-                if accept(session, new, result.mode, frozen):
-                    accepted_now += 1
-                    frozen, grabber.paused = None, False
-            elif k == ord("r"):
-                frozen, grabber.paused = None, False
-            elif k == ord("m"):
+                    notice.say(f"Line {len(session.lines)} added", "ok")
+                    result, frozen, grabber.paused = None, None, False
+                elif result.latex:
+                    notice.say("Does not compile: E to edit, R to retry", "error", 15)
+                else:
+                    notice.say("Nothing was read: R to retry", "warn")
+            elif c == "e" and frozen is not None:
+                editor = ui.LineEditor(result.latex, len(result.latex))
+                notice.clear()
+            elif c in ("r", "\x1b"):
+                result, frozen, grabber.paused = None, None, False
+                notice.clear()
+            elif c == "m":
                 mode = MODES[(MODES.index(mode) + 1) % len(MODES)]
+                view.mode = mode
                 print(f"mode: {mode}")
+                notice.say(MODE_SAYS[mode])
                 if frozen is not None:
                     result = recognize(frozen, clf, mode=mode)
                     print(describe(result))
-            elif k == ord("u"):
+            elif c == "u":
                 ln = session.undo()
                 print(f"removed: {ln['latex']}" if ln else "nothing to undo")
-            elif k == ord("p"):
-                build(session)
-            elif k == ord("s"):
+                if ln:
+                    notice.say(f"Line {len(session.lines) + 1} removed")
+                else:
+                    notice.say("Nothing to undo", "warn")
+            elif c == "p":
+                if session.lines:
+                    busy("Building the PDF ...")
+                if build(session):
+                    notice.say("PDF opened", "ok")
+                elif session.lines:
+                    notice.say("The PDF could not be built: see the PowerShell window", "error", 15)
+                else:
+                    notice.say("No lines yet", "warn")
+            elif c == "s":
                 frame = frozen if frozen is not None else grabber.latest()[0]
                 if frame is not None:
                     raw = Path(config.RAW_DIR)
@@ -184,9 +284,12 @@ def run_live(clf, session, mode, port):
                     path = raw / f"frame_{time.strftime('%Y%m%d_%H%M%S')}.png"
                     cv2.imwrite(str(path), frame)
                     print(f"saved {path}")
+                    notice.say(f"Saved {_short(path)}", "ok")
+                else:
+                    notice.say("No picture yet", "warn")
     finally:
         grabber.stop()
-        cv2.destroyAllWindows()
+        win.close()
         cam.close()
     if accepted_now:
         build(session)
@@ -213,6 +316,8 @@ def main(argv=None) -> int:
     if args.pdf and not args.image:
         build(session)
         return 0
+    if not args.image:
+        print("loading the classifier; the window opens when it is ready (up to half a minute) ...")
     try:
         clf = Classifier.load(args.model)
     except FileNotFoundError as exc:

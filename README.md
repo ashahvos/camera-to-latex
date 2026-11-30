@@ -24,7 +24,7 @@ Design choices: the slide deck.
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate     # Python 3.10-3.13
 pip install -r requirements.txt
-python -m pytest -q                                      # 78 tests, no board needed
+python -m pytest -q                                      # 136 tests, no board needed
 
 python -m model.make_synthetic                           # synthetic crops (about 1 min)
 python -m model.train                                    # CNN (TensorFlow); or --backend sklearn
@@ -43,8 +43,14 @@ python -m pipeline.main                                  # the app (keys below)
 ```
 
 App keys: `SPACE` read the line, `a`/`ENTER` accept, `e` edit, `r` reject, `m` mode
-(auto/text/math), `u` undo, `p` build and open the PDF, `s` save the frame, `q` quit.
-Without the board: `python -m pipeline.main --image photo.png --accept --pdf`.
+(auto/text/math), `u` undo, `p` build and open the PDF, `s` save the frame, `h` help,
+`+`/`-` larger or smaller text, `t` light or dark window, `q` quit. `ESC` goes one step back
+(out of the help or the edit, from a reading to the live picture) and quits from the live
+picture. The keys that work at the moment stand along the bottom of the window, and each of
+them can be clicked. The window can be dragged larger or maximised; its text and its picture
+follow, and nothing is cut off (`pipeline/ui.py`).
+Without the board: `python -m pipeline.main --image photo.png --accept --pdf`; add `--show`
+to see each photo in the same window.
 
 ## The camera's proportions
 
@@ -162,6 +168,22 @@ photographs, 131 of 177 were right before and 176 after. No line was lost in any
 The sketch no longer passes the camera model to the library: version 0.0.2 does not accept
 it, and the sketch of 24 Nov did not compile with that version.
 
+Fourth change, of 30 Nov 2026: the app's window. The first window was 640 pixels wide on any
+screen, and the list of keys ran off its right edge. The window is now drawn for the size it
+has, and it says little: a header with the state in one word (LIVE, READING, EDITING), the
+mode and the number of lines; the photo across the whole window, with four marks for its
+centre; one line for what the last key did; and the keys as buttons of a key and one word.
+Only after a reading does a panel appear under the photo, with the LaTeX beside a typeset
+preview of it (drawn by matplotlib in a few milliseconds; the PDF is still made by pdflatex)
+and, if there is something to check, what. A box that is worth checking is dashed and its
+name ends in a question mark, so that it is not told by colour alone, and text and
+background differ by a contrast of at least 4.5 to 1 in both themes. Text size and theme are
+remembered in `out/window.json`. `e` now corrects the line in the window itself, not in
+PowerShell. Should the drawing ever fail, a plain window takes its place and the keys work
+as before. Only `pipeline/main.py` and the new `pipeline/ui.py` changed: no file that reads
+a photograph was touched, and the development and simulated results are the same line for
+line as before the change. The automatic tests ran on Linux, with a pretend board.
+
 ## Corrections to the guides
 
 - **Tasks guide, Task 1, table "Predicted size of printed material".** The depth of the
@@ -176,6 +198,12 @@ it, and the sketch of 24 Nov did not compile with that version.
   until 29 Nov 2026, so the command failed with "No module named tools.review_results".
 - **Set-up guide, quick start.** Fake photos now have the camera's stretch: opened in an
   image viewer they look tall and thin, and capitals are 24 pixels tall after the correction.
-- **Both guides, `python -m pytest -q`.** The run now ends with "78 passed", not "48 passed".
+- **Both guides, `python -m pytest -q`.** The run now ends with "136 passed", not "48 passed".
+- **Tasks guide, the application window** (Task 1, acceptance test; Task 5; Task 6, table of
+  keys). The window no longer has "two lines of text" under the picture; see the fourth
+  change above. `E` edits the reading in the window (type, then `ENTER`; `ESC` cancels), not
+  in PowerShell. `ESC` leaves the application only from the live picture; `Q` leaves it from
+  anywhere except while a line is being edited. The mode is shown at the top right as
+  "Mode: Auto", "Mode: Text" or "Mode: Math", not as "mode math" under the picture.
 - **Tasks guide, Task 1, step "Check that the sketch names the right camera".** The line
   `#define CAMERA_MODEL  OV7675` no longer exists in the sketch; skip the step.
