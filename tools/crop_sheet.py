@@ -11,6 +11,11 @@ in, and save one crop per cell to data/crops_real/<class>/<member>__<photo>__r<r
 Crops are cut exactly like live symbols (same binarization, same
 normalize_crop), with the line scale taken from the capital-height symbols
 in the same photo.
+
+The camera shows the page taller than it is (config.PIXEL_ASPECT). A photo
+straight from the board (320 x 240) is therefore first widened to true
+proportions, which keeps all of its detail; a photo of any other size, for
+example one that was already stretched by hand, is used as it is.
 """
 from __future__ import annotations
 
@@ -101,7 +106,7 @@ def crop_photo(path: Path, block: dict, layout: dict, table, out_dir: Path, debu
     img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise SheetError("cannot read photo")
-    gray = orient(to_gray(img))
+    gray = orient(to_gray(img), keep="height")
     cols, rows = layout["cols"], layout["rows"]
     px, py = layout["pitch_x_cm"], layout["pitch_y_cm"]
     o = layout["mark_gap_cm"] + layout["mark_cm"] / 2

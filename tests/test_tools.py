@@ -4,12 +4,21 @@ import csv
 import cv2
 import numpy as np
 
+import config
 from pipeline.preprocess import load_crop_png
 from pipeline.symbols import load_symbols
 import pytest
 
 from tools.crop_sheet import SheetError, crop_photo
 from tools.import_datasets import Collector, import_chars74k, import_tmnist
+
+
+@pytest.fixture(autouse=True)
+def square_pixels(monkeypatch):
+    """The drawings in this file have square pixels, so the camera's stretch is switched off.
+    Photos with the camera's proportions are covered in test_proportions.py."""
+    monkeypatch.setattr(config, "PIXEL_ASPECT", 1.0)
+
 
 LAYOUT = {"cols": 2, "rows": 2, "pitch_x_cm": 2.0, "pitch_y_cm": 2.0, "mark_cm": 0.5, "mark_gap_cm": 0.25,
           "blocks": []}

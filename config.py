@@ -14,11 +14,18 @@ SERIAL_TIMEOUT_S = 5.0      # per frame
 SERIAL_RETRIES = 3
 FRAME_W, FRAME_H = 320, 240
 
+# The camera's frame is not drawn to scale. In its 320 x 240 mode a centimetre of paper covers
+# about 30 pixels across the frame but 60 pixels down it (measured on the 80 photographs of the
+# test lines, November 2026), so everything looks twice as tall as it is. Every frame of that
+# size is brought back to true proportions before anything else is done with it; an image of
+# any other size is taken to be in true proportions already. 1.0 = square pixels (no change).
+PIXEL_ASPECT = 2.0
+
 # Fix the photo's orientation once the first live frame is in (bring-up step 3).
 FLIP_H = False
 FLIP_V = False
 ROTATE_DEG = 0              # 0, 90, 180 or 270, applied after the flips
-ROI = None                  # (x, y, w, h) inside the oriented photo, or None for all of it
+ROI = None                  # (x, y, w, h) inside the oriented photo (true proportions), or None for all of it
 
 # --- Segmentation (tune on the dev lines) --------------------------------------
 BLUR_KSIZE = 3              # Gaussian blur before thresholding; 0 or 1 = off

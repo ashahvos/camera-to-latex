@@ -26,13 +26,51 @@ def to_gray(img: np.ndarray) -> np.ndarray:
     return img
 
 
-def orient(gray: np.ndarray, flip_h=None, flip_v=None, rotate_deg=None, roi=None) -> np.ndarray:
-    """Apply the fixed flips, rotation and region of interest from config.py."""
+def is_camera_frame(img: np.ndarray) -> bool:
+    """True for an image that has the size of a frame straight from the board."""
+    return tuple(img.shape[:2]) == (config.FRAME_H, config.FRAME_W)
+
+
+def true_proportions(gray: np.ndarray, aspect=None, keep: str = "width") -> np.ndarray:
+    """Undo the camera's stretch (config.PIXEL_ASPECT) on a frame from the board.
+
+    A frame shows the page `aspect` times taller than it is. There are two ways back:
+      keep="width"   average the rows: 320 x 240 becomes 320 x 120. Used for printed lines;
+                     letters come out at the size the cutting and the classifier were tuned for.
+      keep="height"  interpolate the columns: 320 x 240 becomes 640 x 240. Used for the symbol
+                     sheets, where the symbols are small and no detail should be given away.
+    An image that does not have the camera's frame size is returned unchanged: it did not
+    come straight from the board, so it is taken to be in true proportions already.
+    """
+    aspect = config.PIXEL_ASPECT if aspect is None else float(aspect)
+    if aspect <= 0:
+        raise ValueError("PIXEL_ASPECT must be a positive number")
+    if abs(aspect - 1.0) < 1e-6 or not is_camera_frame(gray):
+        return gray
+    h, w = gray.shape[:2]
+    if keep == "width":
+        new_w, new_h = w, max(1, int(round(h / aspect)))
+    elif keep == "height":
+        new_w, new_h = max(1, int(round(w * aspect))), h
+    else:
+        raise ValueError('keep must be "width" or "height"')
+    shrinks = new_w * new_h < w * h
+    return cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_AREA if shrinks else cv2.INTER_CUBIC)
+
+
+def orient(gray: np.ndarray, flip_h=None, flip_v=None, rotate_deg=None, roi=None,
+           aspect=None, keep: str = "width") -> np.ndarray:
+    """A frame from the board -> the picture the rest of the pipeline works on.
+
+    First the camera's stretch is undone (see true_proportions; it belongs to the sensor,
+    so it comes before any turning), then the fixed flips, rotation and region of interest
+    from config.py are applied.
+    """
     flip_h = config.FLIP_H if flip_h is None else flip_h
     flip_v = config.FLIP_V if flip_v is None else flip_v
     rotate_deg = config.ROTATE_DEG if rotate_deg is None else rotate_deg
     roi = config.ROI if roi is None else roi
-    out = gray
+    out = true_proportions(gray, aspect, keep)
     if flip_h:
         out = cv2.flip(out, 1)
     if flip_v:

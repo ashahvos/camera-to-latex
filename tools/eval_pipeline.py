@@ -32,7 +32,7 @@ from pipeline.classify import Classifier
 from pipeline.latexdoc import check_line
 from pipeline.latexnorm import same_line, token_error_rate
 from pipeline.recognize import recognize
-from tools.make_test_lines import read_lines
+from tools.make_test_lines import read_lines, stale_simulation
 
 CATEGORIES = ("plain", "scripts", "fractions", "mixed")
 
@@ -47,6 +47,9 @@ def main(argv=None) -> int:
     ap.add_argument("--quiet", action="store_true", help="only the summary")
     args = ap.parse_args(argv)
 
+    stale = stale_simulation(args.images)       # fake photos made for other camera proportions?
+    if stale:
+        print(f"warning: {stale}\n")
     clf = Classifier.load(args.model)
     rows = read_lines(split=args.split)
     results = []
@@ -93,6 +96,8 @@ def main(argv=None) -> int:
         w.writeheader()
         w.writerows(results)
     print(f"\nper-line results: {path}")
+    if stale:
+        print(f"\nwarning: {stale}")
     return 0
 
 

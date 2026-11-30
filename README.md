@@ -24,7 +24,7 @@ Design choices: the slide deck.
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate     # Python 3.10-3.13
 pip install -r requirements.txt
-python -m pytest -q                                      # 48 tests, no board needed
+python -m pytest -q                                      # 60 tests, no board needed
 
 python -m model.make_synthetic                           # synthetic crops (about 1 min)
 python -m model.train                                    # CNN (TensorFlow); or --backend sklearn
@@ -44,6 +44,26 @@ python -m pipeline.main                                  # the app (keys below)
 App keys: `SPACE` read the line, `a`/`ENTER` accept, `e` edit, `r` reject, `m` mode
 (auto/text/math), `u` undo, `p` build and open the PDF, `s` save the frame, `q` quit.
 Without the board: `python -m pipeline.main --image photo.png --accept --pdf`.
+
+## The camera's proportions
+
+A frame from the board is not drawn to scale. In its 320 x 240 picture a centimetre of paper
+covers about 30 pixels across but 60 pixels down, so everything looks twice as tall as it is
+(measured on the photographs of the test lines; on the symbol sheets the same factor came out
+as 1.95). `PIXEL_ASPECT = 2.0` in `config.py` records this, and `pipeline.preprocess.orient()`
+undoes it before anything else looks at a frame:
+
+| Picture | What is done with it |
+|---|---|
+| A printed line: the app, `tools.eval_pipeline`, `tools.review_results` | Rows are averaged: 320 x 240 becomes 320 x 120, with capitals at the size the pipeline was tuned for |
+| A symbol sheet: `tools.crop_sheet` | Columns are interpolated: 320 x 240 becomes 640 x 240, which keeps the detail of the small symbols |
+| Any image that is not 320 x 240 | Left as it is: it did not come straight from the board |
+| Fake photos: `tools.make_test_lines --render` | Made with the camera's stretch and read like real ones |
+
+Photographs are always saved as the board sent them (320 x 240, stretched), so opened in an
+image viewer they look tall and thin; the viewfinder and the app show the corrected picture.
+Fake photos made before 29 Nov 2026 have square pixels and must be made again with the same
+`--render` command (`tools.eval_pipeline` says so when it finds them in `test_set/synthetic`).
 
 ## Data
 
@@ -66,7 +86,7 @@ symbols.csv             159 classes / 182 members: class, height type, LaTeX, ho
 firmware/capture/       Arduino sketch: grayscale QVGA frames over USB
 pipeline/               capture, preprocess, segment, classify, layout, latexnorm, latexdoc, recognize, main
 model/                  make_synthetic, train, evaluate, export_tflite (optional, revision 2)
-tools/                  make_sheets, crop_sheet, make_test_lines, eval_pipeline, download/import_datasets
+tools/                  make_sheets, crop_sheet, make_test_lines, eval_pipeline, review_results, download/import_datasets
 sheets/                 printable data sheets + layout.json (generated, committed)
 test_set/               lines.tsv, test_lines.pdf, images/ (your photos)
 template/document.tex   preamble of the output PDF
@@ -98,3 +118,30 @@ the 80 fake photos exactly (row above). Changes of 24 Nov 2026, not yet run on t
 the sketch selects the OV7675, `tools/crop_sheet.py` tolerates a hollow corner square whose
 hole has filled in and rejects photos with a second block in view, and
 `tools/make_test_lines.py` has the option `--font-pt`.
+
+Changes of 29 Nov 2026, made after the first photographs from the board were committed
+(80 lines on 27 Nov, the retrained classifier on 28 Nov): the camera's stretch is corrected
+in the code (section "The camera's proportions"), and `tools/review_results.py`, which both
+guides use, is now in the repository. Without the correction the committed photographs of
+the 20 development lines were read as nonsense (1 line exact); with it, a check made without
+TensorFlow (the committed classifier re-computed in NumPy) read 15 of the 20 exactly. Repeat
+that figure with `python -m tools.eval_pipeline --split dev` before relying on it. The 60
+test lines were not read. The classifier of 28 Nov was trained on sheet photographs that had
+been stretched 1.95 times by hand (320 to 624 pixels wide); `tools/crop_sheet.py` now widens
+photographs from the board itself and still accepts photographs stretched that way.
+
+## Corrections to the guides
+
+- **Tasks guide, Task 1, table "Predicted size of printed material".** The depth of the
+  camera's view is not three quarters of its width. At the line position the camera sees a
+  strip about 10.6 cm wide and 4.0 cm deep. The line position (line T39 between 280 and 300
+  pixels wide) is not affected. The sheet position is: a block only fits once the camera is
+  high enough for all four corner squares, the scale read from a ruler lying across the
+  picture is then about half of the 18 to 23 px/cm of the checkpoint, and the capital height
+  reported by `tools.crop_sheet` is the figure to compare with 18 to 21 pixels.
+- **Both guides, `python -m tools.review_results`** (set-up guide, step 8.8; tasks guide,
+  steps 3.3 and 4.12). The file `tools/review_results.py` was missing from the repository
+  until 29 Nov 2026, so the command failed with "No module named tools.review_results".
+- **Set-up guide, quick start.** Fake photos now have the camera's stretch: opened in an
+  image viewer they look tall and thin, and capitals are 24 pixels tall after the correction.
+- **Both guides, `python -m pytest -q`.** The run now ends with "60 passed", not "48 passed".
