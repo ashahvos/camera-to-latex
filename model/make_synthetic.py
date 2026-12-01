@@ -99,7 +99,9 @@ def _kpsewhich(name: str) -> str | None:
 def find_fonts() -> list[tuple[str, int]]:
     import matplotlib
     mpl_dir = Path(matplotlib.__file__).parent / "mpl-data" / "fonts" / "ttf"
-    index = _index_dirs([mpl_dir] + FONT_DIRS)
+    # data/fonts is searched for the named files too, so that a Latin Modern or TeX Gyre file
+    # dropped there (a machine without TeX) counts with its weight from FONT_FILES
+    index = _index_dirs([mpl_dir, config.FONTS_DIR] + FONT_DIRS)
     found, seen = [], set()
     for name, weight in FONT_FILES:
         path = index.get(name.lower()) or (_kpsewhich(name) if name.endswith(".otf") else None)

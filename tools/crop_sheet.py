@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -102,15 +103,32 @@ def find_marks(labels: np.ndarray, stats: np.ndarray, cents: np.ndarray, scale: 
     return [c[0] for c in quad], np.array([c[1] for c in quad], np.float32), hollow_clear
 
 
-def crop_photo(path: Path, block: dict, layout: dict, table, out_dir: Path, debug_dir: Path | None):
-    img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-    if img is None:
-        raise SheetError("cannot read photo")
+@dataclass
+class SheetReading:
+    """What was found in one photo of a block (see read_sheet)."""
+    gray: np.ndarray            # the photo in true proportions, turned so the symbols stand upright
+    to_grid: np.ndarray         # perspective transform: photo pixels -> grid centimetres
+    pts: np.ndarray             # centres of the corner squares in `gray` (TL, TR, BR, BL)
+    masks: dict                 # (row, col) -> ((x0, y0, x1, y1), ink mask) for every cell with ink
+    scale: float                # capital height in pixels (the line scale of the crops)
+    empty: list                 # members of the cells in which no ink was found
+    hollow_seen: bool           # False: no square was clearly hollow, the page was taken as upright
+    quarter: int                # quarter turns undone (0: the page lay as the viewfinder shows it)
+
+
+def read_sheet(img: np.ndarray, block: dict, layout: dict, table) -> SheetReading:
+    """Find the grid of `block` in a photo and give each piece of ink to its cell.
+
+    Raises SheetError when the corner squares cannot be found or the capital height cannot
+    be measured. Saves nothing: crop_photo() cuts the crops, and the viewfinder of
+    pipeline.capture uses this to judge a live frame before it is saved.
+    """
     gray = orient(to_gray(img), keep="height")
     cols, rows = layout["cols"], layout["rows"]
     px, py = layout["pitch_x_cm"], layout["pitch_y_cm"]
     o = layout["mark_gap_cm"] + layout["mark_cm"] / 2
     aspect = (cols * px + 2 * o) / (rows * py + 2 * o)
+    quarter = 0
     for _ in range(2):
         binary = binarize(gray)
         n, labels, stats, cents = cv2.connectedComponentsWithStats(binary, connectivity=8)
@@ -149,18 +167,76 @@ def crop_photo(path: Path, block: dict, layout: dict, table, out_dir: Path, debu
             if pos in by_pos and table.members[by_pos[pos]["member"]].height == "cap"]
     if len(caps) < 3:
         raise SheetError("too few symbols found to measure the capital height")
-    scale = float(np.median(caps))
-    saved, empty = 0, []
-    for pos, cl in sorted(by_pos.items()):
-        if pos not in masks:
-            empty.append(cl["member"])
+    empty = [cl["member"] for pos, cl in sorted(by_pos.items()) if pos not in masks]
+    return SheetReading(gray, to_grid, pts, masks, float(np.median(caps)), empty, hollow_seen, quarter)
+
+
+def crop_photo(path: Path, block: dict, layout: dict, table, out_dir: Path, debug_dir: Path | None):
+    img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        raise SheetError("cannot read photo")
+    rd = read_sheet(img, block, layout, table)
+    saved = 0
+    for cl in sorted(block["cells"], key=lambda c: (c["row"], c["col"])):
+        pos = (cl["row"], cl["col"])
+        if pos not in rd.masks:
             continue
-        crop = normalize_crop(masks[pos][1], scale)
+        crop = normalize_crop(rd.masks[pos][1], rd.scale)
         save_crop_png(out_dir / cl["class"] / f"{cl['member']}__{path.stem}__r{pos[0]}c{pos[1]}.png", crop)
         saved += 1
     if debug_dir is not None:
-        _debug_image(gray, to_grid, masks, pts, cols, rows, px, py, debug_dir / f"{path.stem}.png")
-    return saved, empty, scale, hollow_seen
+        _debug_image(rd.gray, rd.to_grid, rd.masks, rd.pts, layout["cols"], layout["rows"],
+                     layout["pitch_x_cm"], layout["pitch_y_cm"], debug_dir / f"{path.stem}.png")
+    return saved, rd.empty, rd.scale, rd.hollow_seen
+
+
+# Capital heights the sheet position should give (tasks guide, Task 1 and Task 2).
+GOOD_CAPS_PX = (17, 24)
+
+
+@dataclass
+class FrameCheck:
+    """The viewfinder's verdict on one live frame of a block."""
+    ok: bool                    # False: do not save this frame
+    message: str                # one short line for the viewfinder and the terminal
+    reading: SheetReading | None = None
+
+
+def check_frame(frame: np.ndarray, block: dict, layout: dict, table) -> FrameCheck:
+    """Would this frame of `block` crop well? The same reading as crop_photo, nothing saved.
+
+    Not ok: the corner squares are not found, or three or more cells are empty (the guide
+    asks for a retake then). Ok with a remark: one or two empty cells, no clearly hollow
+    square (harmless if the page's top faces the arrow), a corner square close to the edge
+    of the picture, or capitals outside the expected size.
+    """
+    try:
+        rd = read_sheet(frame, block, layout, table)
+    except SheetError as exc:
+        return FrameCheck(False, str(exc))
+    except Exception as exc:                    # an empty or odd frame: report, never crash the viewfinder
+        return FrameCheck(False, f"cannot read the frame ({exc.__class__.__name__})")
+    n = layout["cols"] * layout["rows"]
+    found = n - len(rd.empty)
+    if len(rd.empty) >= 3:
+        return FrameCheck(False, f"{found}/{n} cells have ink: more light, or a sharper picture", rd)
+    notes = []
+    if rd.empty:
+        notes.append("empty: " + ", ".join(rd.empty))
+    h, w = rd.gray.shape[:2]
+    margin = 0.5 * rd.scale
+    if rd.quarter == 0 and any(x < margin or y < margin or x > w - margin or y > h - margin for x, y in rd.pts):
+        notes.append("a corner square is near the edge")
+    if not rd.hollow_seen:
+        notes.append("hollow square not seen (top of page to the arrow)")
+    if not GOOD_CAPS_PX[0] <= rd.scale <= GOOD_CAPS_PX[1]:
+        notes.append(f"capitals {rd.scale:.0f} px, expected {GOOD_CAPS_PX[0]}-{GOOD_CAPS_PX[1]}")
+    msg = f"OK {found}/{n} cells, capitals {rd.scale:.0f} px"
+    return FrameCheck(True, msg + ("; " + "; ".join(notes) if notes else ""), rd)
+
+
+def load_layout(path: Path = LAYOUT) -> dict:
+    return json.loads(Path(path).read_text())
 
 
 def _debug_image(gray, to_grid, masks, pts, cols, rows, px, py, path: Path) -> None:

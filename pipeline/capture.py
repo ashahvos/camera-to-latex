@@ -14,7 +14,8 @@ Command line:
   python -m pipeline.capture --grab frame.png       save one frame
   python -m pipeline.capture --soak 100             reliability test (gate G1: 100/100)
   python -m pipeline.capture --series DIR --names-file names.txt
-                                                    photograph a list (sheets, test lines)
+                                                    photograph a list (sheets, test lines);
+                                                    sheet photos are checked live (--no-check: off)
 """
 from __future__ import annotations
 
@@ -247,33 +248,96 @@ def soak(cam: Camera, n: int) -> bool:
     return bad == 0
 
 
-def series(cam: Camera, out_dir: Path, names: list[str]) -> None:
-    """Preview window; SPACE saves the next name, b = back, n = skip, q = quit."""
+class SheetChecker:
+    """Judges live frames of the symbol sheets with the cropping program's own reading.
+
+    A name such as A1_2 belongs to block A1 of sheets/layout.json; other names (test lines,
+    the ruler) are not checked. The verdict is recomputed only when a new frame arrives.
+    """
+
+    def __init__(self):
+        from pipeline.symbols import load_symbols
+        from tools.crop_sheet import load_layout
+        self.layout = load_layout()
+        self.blocks = {b["id"]: b for b in self.layout["blocks"]}
+        self.table = load_symbols()
+        self._key = None
+        self._verdict = None
+
+    def block_of(self, name: str):
+        return self.blocks.get(name.split("_")[0])
+
+    def verdict(self, name: str, frame: np.ndarray, frame_no: int):
+        """FrameCheck for this frame, or None if the name is not a block of the sheets."""
+        from tools.crop_sheet import check_frame
+        block = self.block_of(name)
+        if block is None:
+            return None
+        key = (block["id"], frame_no)
+        if key != self._key:
+            self._key, self._verdict = key, check_frame(frame, block, self.layout, self.table)
+        return self._verdict
+
+
+def _draw_check(view: np.ndarray, verdict) -> None:
+    """Status line under the title, and a circle on each corner square that was found."""
+    import cv2
+    if verdict is None:
+        return
+    # green: ready; orange: ready, with a remark worth reading; red: would not crop
+    colour = (0, 0, 255) if not verdict.ok else (0, 165, 255) if ";" in verdict.message else (0, 200, 0)
+    rd = verdict.reading
+    if rd is not None and rd.quarter == 0 and rd.gray.shape[1] == view.shape[1]:
+        sy = view.shape[0] / rd.gray.shape[0]           # the analysis keeps the rows; the view doubles them
+        for x, y in rd.pts:
+            cv2.circle(view, (int(x), int(y * sy)), 9, colour, 2)
+    text = (verdict.message if verdict.ok else "NOT READY: " + verdict.message)[:80]
+    cv2.putText(view, text, (8, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 4)    # outline, readable on ink
+    cv2.putText(view, text, (8, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, 1)
+
+
+def series(cam: Camera, out_dir: Path, names: list[str], check: bool = True) -> None:
+    """Preview window; SPACE saves the next name, b = back, n = skip, q = quit.
+
+    For photos of the symbol sheets (names like A1_2) the viewfinder also reads every frame
+    the way tools.crop_sheet will: it circles the corner squares it found and says how many
+    cells have ink. SPACE then saves only a frame that would crop; f saves the frame anyway.
+    check=False (--no-check) turns this off.
+    """
     import cv2
     from pipeline.preprocess import orient
+    checker = SheetChecker() if check else None
     grabber = FrameGrabber(cam)
     grabber.start()
     i = 0
     try:
         while i < len(names):
             frame, err = grabber.latest()
+            frame_no = grabber.count
             view = np.full((480, 640, 3), 40, np.uint8)
+            verdict = None
             if frame is not None:
                 g = orient(frame)
                 view = cv2.cvtColor(cv2.resize(g, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST),
                                     cv2.COLOR_GRAY2BGR)
+                if checker is not None:
+                    verdict = checker.verdict(names[i], frame, frame_no)
+                    _draw_check(view, verdict)
             exists = (out_dir / f"{names[i]}.png").exists()
             msg = f"{i + 1}/{len(names)}  next: {names[i]}{'  (exists)' if exists else ''}"
             cv2.putText(view, msg, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-            cv2.putText(view, "SPACE save  b back  n skip  q quit", (8, view.shape[0] - 10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+            keys = "SPACE save  b back  n skip  q quit" + ("  f save anyway" if verdict is not None else "")
+            cv2.putText(view, keys, (8, view.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
             if err:
-                cv2.putText(view, err[:70], (8, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+                cv2.putText(view, err[:70], (8, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
             cv2.imshow("capture series", view)
             k = cv2.waitKey(30) & 0xFF
-            if k == ord(" ") and frame is not None:
+            if k == ord(" ") and frame is not None and verdict is not None and not verdict.ok:
+                print(f"not saved, {names[i]}: {verdict.message} (f saves it anyway)")
+            elif k in (ord(" "), ord("f")) and frame is not None:
                 _save_png(out_dir / f"{names[i]}.png", frame)
-                print(f"saved {names[i]}.png")
+                note = f"  ({verdict.message})" if verdict is not None else ""
+                print(f"saved {names[i]}.png{note}")
                 i += 1
             elif k == ord("b"):
                 i = max(0, i - 1)
@@ -296,6 +360,8 @@ def main(argv=None) -> int:
     ap.add_argument("--series", type=Path, help="folder to save a named series of frames into")
     ap.add_argument("--names", help="comma-separated names for --series")
     ap.add_argument("--names-file", type=Path, help="file with one name per line for --series")
+    ap.add_argument("--no-check", action="store_true",
+                    help="--series: do not judge frames of the symbol sheets before saving them")
     args = ap.parse_args(argv)
 
     if args.list:
@@ -321,7 +387,7 @@ def main(argv=None) -> int:
                           if n.strip() and not n.startswith("#")]
             if not names:
                 ap.error("--series needs --names or --names-file")
-            series(cam, args.series, names)
+            series(cam, args.series, names, check=not args.no_check)
     return 0
 
 

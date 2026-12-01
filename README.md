@@ -80,6 +80,25 @@ Photograph a list with `python -m pipeline.capture --series DIR --names-file FIL
 (sheets: `data/sheets` + `sheets/photo_names.txt`; test lines: `test_set/images` +
 `test_set/photo_names.txt`).
 
+### Task 2 helpers (sheet photos and retraining)
+
+- **The viewfinder checks sheet photos.** For names like `A1_2`, `pipeline.capture --series`
+  reads every frame the way `tools.crop_sheet` will, circles the corner squares it found and
+  prints the verdict (green: ready; orange: ready, with a remark; red: would not crop). SPACE
+  saves only a frame that would crop; `f` saves anyway; `--no-check` turns the check off.
+  Test-line names are not checked.
+- **`python -m tools.task2 check`** crops all sheet photos into a fresh `data/crops_real`,
+  lists the photos to retake by the guide's rules, flags a photo whose crops the current
+  classifier mostly disagrees with (a turned page: all 35 labels wrong), and writes
+  `data/sheets/debug/index.html` with every debug picture and every crop by class.
+- **`python -m tools.task2 train`** keeps the current classifier as `symbols_v0` (once),
+  measures it, retrains, measures again, compares both on the 20 development photos (never the
+  60 test lines), and writes `results/task2_record.md`: the guide's record of Task 2 filled in,
+  with its decision and the upload verdict. Extra arguments go to `model.train` (`--epochs 40`).
+- **`python -m tools.simulate_sheets`** makes fake board photos of all 54 blocks from
+  `sheets/sheets.pdf` in `data/sim/sheets` (needs `pip install pymupdf` or Poppler), to rehearse
+  the above without the board. Never train on their crops.
+
 ## Repository
 
 ```
@@ -88,12 +107,14 @@ symbols.csv             159 classes / 182 members: class, height type, LaTeX, ho
 firmware/capture/       Arduino sketch: grayscale QVGA frames over USB
 pipeline/               capture, preprocess, segment, classify, layout, latexnorm, latexdoc, recognize, main
 model/                  make_synthetic, train, evaluate, export_tflite (optional, revision 2)
-tools/                  make_sheets, crop_sheet, make_test_lines, eval_pipeline, review_results, download/import_datasets
+tools/                  make_sheets, crop_sheet, make_test_lines, eval_pipeline, review_results, download/import_datasets,
+                        task2 (Task 2 in two commands), simulate_sheets (fake sheet photos)
 sheets/                 printable data sheets + layout.json (generated, committed)
 test_set/               lines.tsv, test_lines.pdf, images/ (your photos)
 template/document.tex   preamble of the output PDF
 tests/                  pytest suite (runs in CI without TensorFlow or a board)
-docs/                   setup_guide.pdf, tasks_guide.pdf and their LaTeX sources; instructions.pdf (superseded)
+docs/                   setup_guide.pdf, tasks_guide.pdf and their LaTeX sources; instructions.pdf (superseded);
+                        task2_record.md (record of Task 2)
 ```
 
 Generated and ignored by git: `data/`, `models/`, `out/`, `results/`, `test_set/synthetic/`.
@@ -106,6 +127,7 @@ One row per measurement; counts are lines read exactly. Add a row by copying the
 | Date | Version | Photographs | Capitals | Classifier | Plain | Scripts | Fractions | Mixed | All | Symbols, held-out real crops |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2026-11-23 | before v1.0-rc1 | 80 simulated (test + dev lines) | 24 px | CNN, synthetic data only | 27/38 | 14/23 | 10/12 | 4/7 | 55/80 | not measured |
+| 2026-11-30 | classifier of 28 Nov, code of 30 Nov (362661f) | 20 real (dev lines only) | 27-31 px | CNN, synthetic + 1,610 real sheet crops | 12/13 | 3/3 | 2/2 | 2/2 | 19/20 | 279/280 (99.6 %); details in docs/task2_record.md |
 
 Targets on the 60 real test lines: plain 20/25, scripts 14/20, fractions 6/10, and 95 % of
 held-out real crops. The test lines are evaluated only at the gate and for the final
